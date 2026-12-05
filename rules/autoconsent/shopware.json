@@ -1,0 +1,71 @@
+{
+    "name": "shopware",
+    "_metadata": {
+        "vendorUrl": "https://www.shopware.com/"
+    },
+    "prehideSelectors": ["[data-cookie-permission]"],
+    "detectCmp": [
+        {
+            "exists": "[data-cookie-permission] .js-cookie-configuration-button"
+        }
+    ],
+    "detectPopup": [
+        {
+            "visible": "[data-cookie-permission]"
+        }
+    ],
+    "optIn": [
+        {
+            "if": {
+                "exists": "[data-cookie-permission] .js-cookie-accept-all-button"
+            },
+            "then": [
+                {
+                    "waitForThenClick": "[data-cookie-permission] .js-cookie-accept-all-button button"
+                }
+            ],
+            "else": [
+                {
+                    "waitForThenClick": "[data-cookie-permission] .js-cookie-configuration-button button"
+                },
+                {
+                    "waitForThenClick": ".js-offcanvas-cookie-accept-all"
+                }
+            ]
+        }
+    ],
+    "optOut": [
+        {
+            "if": {
+                "exists": "[data-cookie-permission] .js-cookie-permission-button"
+            },
+            "then": [
+                {
+                    "waitForThenClick": "[data-cookie-permission] .js-cookie-permission-button button"
+                }
+            ],
+            "else": [
+                {
+                    "waitForThenClick": "[data-cookie-permission] .js-cookie-configuration-button button"
+                },
+                {
+                    "waitForThenClick": ".js-offcanvas-cookie-submit"
+                }
+            ]
+        }
+    ],
+    "test": [
+        {
+            "waitForVisible": "[data-cookie-permission]",
+            "timeout": 2000,
+            "check": "none"
+        },
+        {
+            "wait": 500,
+            "comment": "consent cookie is written asynchronously after saving"
+        },
+        {
+            "cookieContains": "cookie-preference=1"
+        }
+    ]
+}
