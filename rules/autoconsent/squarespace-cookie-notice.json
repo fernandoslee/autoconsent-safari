@@ -1,0 +1,29 @@
+{
+    "name": "squarespace-cookie-notice",
+    "cosmetic": true,
+    "prehideSelectors": [".cookie-banner-mount-point"],
+    "detectCmp": [
+        {
+            "exists": ".cookie-banner-mount-point section.gdpr-cookie-banner button.accept"
+        },
+        {
+            "exists": ".cookie-banner-mount-point section.gdpr-cookie-banner :is(button.decline, button.manage)",
+            "negated": true
+        }
+    ],
+    "detectPopup": [
+        {
+            "visible": ".cookie-banner-mount-point section.gdpr-cookie-banner"
+        }
+    ],
+    "optIn": [
+        {
+            "waitForThenClick": ".cookie-banner-mount-point button.accept"
+        }
+    ],
+    "optOut": [
+        {
+            "hide": ".cookie-banner-mount-point"
+        }
+    ]
+}
