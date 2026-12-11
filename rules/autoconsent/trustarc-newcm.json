@@ -1,0 +1,67 @@
+{
+    "name": "TrustArc-newcm",
+    "vendorUrl": "https://trustarc.com/",
+    "prehideSelectors": [".truste_popframe.trustarc_newcm_container"],
+    "detectCmp": [
+        {
+            "exists": [
+                ".truste_popframe.trustarc_newcm_container",
+                "a.required, a.call, button.required, button.call, button.trustarc-declineall-btn, [data-button-key=\"decline_all\"]"
+            ]
+        }
+    ],
+    "detectPopup": [
+        {
+            "visible": [
+                ".truste_popframe.trustarc_newcm_container",
+                "a.required, a.call, button.required, button.call, button.trustarc-declineall-btn, [data-button-key=\"decline_all\"], button.trustarc-primary-btn.submit"
+            ],
+            "check": "any"
+        }
+    ],
+    "optIn": [
+        {
+            "if": {
+                "exists": [".truste_popframe.trustarc_newcm_container", "a.call, button.call"]
+            },
+            "then": [
+                {
+                    "waitForThenClick": [".truste_popframe.trustarc_newcm_container", "a.call, button.call"]
+                }
+            ],
+            "else": [
+                {
+                    "waitForThenClick": [
+                        ".truste_popframe.trustarc_newcm_container",
+                        "button.trustarc-acceptall-btn, [data-button-key=\"accept_all\"]"
+                    ]
+                }
+            ]
+        }
+    ],
+    "optOut": [
+        {
+            "if": {
+                "exists": [".truste_popframe.trustarc_newcm_container", "a.required, button.required"]
+            },
+            "then": [
+                {
+                    "waitForThenClick": [".truste_popframe.trustarc_newcm_container", "a.required, button.required"]
+                }
+            ],
+            "else": [
+                {
+                    "waitForThenClick": [
+                        ".truste_popframe.trustarc_newcm_container",
+                        "button.trustarc-declineall-btn, [data-button-key=\"decline_all\"]"
+                    ]
+                }
+            ]
+        }
+    ],
+    "test": [
+        {
+            "cookieContains": "notice_preferences=0:"
+        }
+    ]
+}
