@@ -2,38 +2,45 @@
     "name": "xe.com",
     "vendorUrl": "https://www.xe.com/",
     "runContext": {
-        "urlPattern": "^https://www\\.xe\\.com/"
+        "urlPattern": "^https?://(www\\.)?xe\\.com/"
     },
-    "prehideSelectors": ["[class*=ConsentBanner]"],
+    "prehideSelectors": ["dialog[aria-labelledby=\"consent-title\"]", "div.animate-slideFromLeft.fixed:has(#consent-title)"],
     "detectCmp": [
         {
-            "exists": "[class*=ConsentBanner]"
+            "exists": "section:has(> div > #consent-title)"
         }
     ],
     "detectPopup": [
         {
-            "visible": "[class*=ConsentBanner]"
+            "visible": "section:has(> div > #consent-title)"
         }
     ],
     "optIn": [
         {
-            "waitForThenClick": "[class*=ConsentBanner] .egnScw"
+            "waitForThenClick": "section:has(> div > #consent-title) button.bg-xe-primary-500"
         }
     ],
     "optOut": [
         {
-            "wait": 1000
+            "waitForThenClick": "section:has(> div > #consent-title) button.bg-transparent",
+            "comment": "Customize"
         },
         {
-            "waitForThenClick": "[class*=ConsentBanner] .frDWEu"
+            "waitForVisible": "[data-testid=\"performance-toggle\"]"
         },
         {
-            "waitForThenClick": "[class*=ConsentBanner] .hXIpFU"
+            "click": "[data-testid=\"performance-toggle\"][aria-checked=\"true\"], [data-testid=\"marketing-toggle\"][aria-checked=\"true\"]",
+            "all": true,
+            "optional": true
+        },
+        {
+            "waitForThenClick": "section:has(> div > #consent-title) button.bg-xe-primary-500",
+            "comment": "Confirm"
         }
     ],
     "test": [
         {
-            "cookieContains": "xeConsentState={%22performance%22:false%2C%22marketing%22:false%2C%22compliance%22:false}"
+            "cookieContains": "xeConsentState={%22performance%22:false%2C%22marketing%22:false"
         }
     ]
 }
