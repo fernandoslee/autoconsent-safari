@@ -5,12 +5,12 @@ import Onetrust from '../../lib/cmps/onetrust';
 describe('Autoconsent.findCmp', () => {
     let autoconsent: Autoconsent;
 
-    describe('enableHeuristicAction = false', () => {
+    describe('heuristicMode = off', () => {
         beforeEach(() => {
             autoconsent = new Autoconsent((msg) => Promise.resolve(), {
                 enabled: false, // bypass initialization
                 autoAction: null,
-                enableHeuristicAction: false,
+                heuristicMode: 'off',
             });
         });
 
@@ -135,17 +135,25 @@ describe('Autoconsent.findCmp', () => {
         });
     });
 
-    describe('enableHeuristicAction = true', () => {
+    describe('heuristicMode = reject', function () {
+        // without a main world to answer them, eval steps of the code-based rules wait for their timeout
+        this.timeout(10000);
+
         beforeEach(() => {
             autoconsent = new Autoconsent((msg) => Promise.resolve(), {
                 enabled: false,
                 autoAction: null,
-                enableHeuristicAction: true,
+                heuristicMode: 'reject',
             });
         });
 
         afterEach(() => {
-            document.getElementById('heuristic-popup')?.remove();
+            const heuristicPopup = document.getElementById('heuristic-popup');
+            if (heuristicPopup) {
+                heuristicPopup.style.display = '';
+            }
+            document.getElementById('heuristic-popup-acknowledge-only')!.style.display = 'none';
+            document.getElementById('heuristic-popup-accept-only')!.style.display = 'none';
         });
 
         it('returns heuristic CMP when no declarative rules match', async () => {
@@ -156,10 +164,12 @@ describe('Autoconsent.findCmp', () => {
                 optIn: [],
                 optOut: [],
             });
-            const found = await autoconsent.findCmp(0);
+            // force findCmpAttempts to 1 so heuristic CMP is run on the first attempt
+            autoconsent.state.findCmpAttempts = 1;
+            const found = await autoconsent.findCmp(1);
 
             expect(found).to.have.length(1);
-            expect(found[0].name).to.equal('HEURISTIC');
+            expect(found[0].name).to.equal('HEURISTIC-REJECT');
         });
 
         it('prefers declarative rules over heuristic CMP', async () => {
@@ -175,6 +185,83 @@ describe('Autoconsent.findCmp', () => {
 
             expect(found).to.have.length(1);
             expect(found[0].name).to.equal('test');
+        });
+
+        it('prefers a rule whose CMP appears while the heuristic stage runs', async () => {
+            const messages: any[] = [];
+            autoconsent = new Autoconsent(
+                (msg) => {
+                    messages.push(msg);
+                    return Promise.resolve();
+                },
+                { enabled: false, autoAction: null, heuristicMode: 'reject' },
+            );
+            autoconsent.addDeclarativeCMP({
+                name: 'late',
+                detectCmp: [{ exists: '#privacy-test-page-cmp-test' }],
+                detectPopup: [],
+                optIn: [],
+                optOut: [],
+            });
+            const lateRule = autoconsent.rules.find((r) => r.name === 'late')!;
+            const detect = lateRule.detectCmp.bind(lateRule);
+            let calls = 0;
+            // the CMP is not rendered yet on the first check
+            lateRule.detectCmp = () => (calls++ === 0 ? Promise.resolve(false) : detect());
+            autoconsent.state.findCmpAttempts = 1;
+
+            const found = await autoconsent.findCmp(0);
+
+            expect(found).to.have.length(1);
+            expect(found[0].name).to.equal('late');
+            expect(messages.filter((m) => m.type === 'cmpDetected').map((m) => m.cmp)).to.deep.equal(['late']);
+        });
+
+        it('returns HEURISTIC-TIER1 for acknowledge-only popup when mode is Tier1', async () => {
+            document.getElementById('heuristic-popup')!.style.display = 'none';
+            document.getElementById('heuristic-popup-acknowledge-only')!.style.display = 'block';
+
+            autoconsent = new Autoconsent((msg) => Promise.resolve(), {
+                enabled: false,
+                autoAction: null,
+                heuristicMode: 'tier1',
+            });
+            autoconsent.state.findCmpAttempts = 1;
+
+            const found = await autoconsent.findCmp(1);
+
+            expect(found).to.have.length(1);
+            expect(found[0].name).to.equal('HEURISTIC-TIER1');
+        });
+
+        it('returns HEURISTIC-TIER2 for accept-only popup when mode is Tier2', async () => {
+            document.getElementById('heuristic-popup')!.style.display = 'none';
+            document.getElementById('heuristic-popup-accept-only')!.style.display = 'block';
+
+            autoconsent = new Autoconsent((msg) => Promise.resolve(), {
+                enabled: false,
+                autoAction: null,
+                heuristicMode: 'tier2',
+            });
+            autoconsent.state.findCmpAttempts = 1;
+
+            const found = await autoconsent.findCmp(1);
+
+            expect(found).to.have.length(1);
+            expect(found[0].name).to.equal('HEURISTIC-TIER2');
+        });
+
+        it('does not wait for a DOM mutation after an attempt that skipped the heuristic', async function () {
+            this.timeout(10000);
+            // the next attempt is odd, so it skips the heuristic; the popup is already shown and the page stays quiet
+            autoconsent.state.findCmpAttempts = 2;
+
+            const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000));
+            const found = await Promise.race([autoconsent.findCmp(1), timeout]);
+
+            expect(found, 'detection is stuck waiting for a DOM mutation').to.not.equal(null);
+            expect(found).to.have.length(1);
+            expect(found![0].name).to.equal('HEURISTIC-REJECT');
         });
     });
 });
