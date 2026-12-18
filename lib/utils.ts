@@ -26,10 +26,26 @@ export function hideElements(styleEl: HTMLStyleElement, selector: string, method
     const rule = `${selector} { ${getHidingStyle(method)} } `;
 
     if (styleEl instanceof HTMLStyleElement) {
-        styleEl.innerText += rule;
+        styleEl.textContent += rule;
         return selector.length > 0;
     }
     return false;
+}
+
+// append a stylesheet rule once; marker is used to avoid duplicate inserts on re-runs
+export function appendStylesheetRule(styleEl: HTMLStyleElement, cssRule: string, marker?: string): boolean {
+    if (!(styleEl instanceof HTMLStyleElement) || cssRule.length === 0) {
+        return false;
+    }
+    const markerComment = marker ? `/* autoconsent:${marker} */` : '';
+    if (markerComment && styleEl.textContent?.includes(markerComment)) {
+        return true;
+    }
+    if (!markerComment && styleEl.textContent?.includes(cssRule.trim())) {
+        return true;
+    }
+    styleEl.textContent += `${markerComment}${markerComment ? ' ' : ''}${cssRule} `;
+    return true;
 }
 
 export async function waitFor(predicate: () => Promise<boolean> | boolean, maxTimes: number, interval: number): Promise<boolean> {
@@ -77,11 +93,10 @@ export function normalizeConfig(providedConfig: any): Config {
         enableCosmeticRules: true,
         enableGeneratedRules: true,
         enableHeuristicDetection: false,
-        enableHeuristicAction: false,
+        enablePopupMutationObserver: false,
         detectRetries: 20,
         isMainWorld: false,
         prehideTimeout: 2000,
-        enableFilterList: false,
         visualTest: false,
         logs: {
             lifecycle: false,
@@ -92,6 +107,11 @@ export function normalizeConfig(providedConfig: any): Config {
             messages: false,
             waits: false,
         },
+        performanceLoggingEnabled: false,
+        heuristicPopupSearchTimeout: 100,
+        detectionBatchSize: 25,
+        enableHeuristicHitTest: false,
+        heuristicMode: 'off', // heuristic disabled by default
     };
     const updatedConfig: Config = copyObject(defaultConfig);
     // filter out any unknown entries
@@ -104,6 +124,20 @@ export function normalizeConfig(providedConfig: any): Config {
     return updatedConfig;
 }
 
+/**
+ * Yield to the event loop, so the page can handle input and render, and continue in a new task.
+ * Uses a user-visible scheduler task where available: detection starts in an idle callback (scheduleWhenIdle), and
+ * scheduler.yield() would inherit its background priority, leaving detection behind every other task on a busy page.
+ */
+export function yieldToMain(): Promise<void> {
+    const scheduler = (globalThis as { scheduler?: { postTask?: (cb: () => void, options: { priority: string }) => Promise<void> } })
+        .scheduler;
+    if (scheduler?.postTask) {
+        return scheduler.postTask(() => {}, { priority: 'user-visible' });
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 export function scheduleWhenIdle(callback: () => void, timeout = 500) {
     // @ts-expect-error - globalThis.requestIdleCallback may be undefined
     if (globalThis.requestIdleCallback) {
@@ -113,13 +147,18 @@ export function scheduleWhenIdle(callback: () => void, timeout = 500) {
     }
 }
 
+type HighlightedHTMLElement = HTMLElement & {
+    __oldStyles?: string;
+};
+
 export function highlightNode(node: HTMLElement) {
+    const highlightedNode = node as HighlightedHTMLElement;
     if (!node.style) return;
-    if (node.__oldStyles !== undefined) {
+    if (highlightedNode.__oldStyles !== undefined) {
         return; // already highlighted
     }
     if (node.hasAttribute('style')) {
-        node.__oldStyles = node.style.cssText;
+        highlightedNode.__oldStyles = node.style.cssText;
     }
     node.style.animation = 'pulsate .5s infinite';
     node.style.outline = 'solid red';
@@ -150,10 +189,11 @@ export function highlightNode(node: HTMLElement) {
 }
 
 export function unhighlightNode(node: HTMLElement) {
+    const highlightedNode = node as HighlightedHTMLElement;
     if (!node.style || !node.hasAttribute('style')) return;
-    if (node.__oldStyles !== undefined) {
-        node.style.cssText = node.__oldStyles;
-        delete node.__oldStyles;
+    if (highlightedNode.__oldStyles !== undefined) {
+        node.style.cssText = highlightedNode.__oldStyles;
+        delete highlightedNode.__oldStyles;
     } else {
         node.removeAttribute('style');
     }
