@@ -1,0 +1,44 @@
+{
+    "name": "what3words",
+    "vendorUrl": "https://what3words.com/",
+    "runContext": {
+        "urlPattern": "^https?://(\\w+\\.)?what3words\\.com/"
+    },
+    "detectCmp": [
+        {
+            "exists": "[role=dialog] [data-testid=view-preferences], .CookieNotice-Dialog [data-testid=Preferences]"
+        }
+    ],
+    "detectPopup": [
+        {
+            "visible": "[role=dialog] [data-testid=view-preferences], .CookieNotice-Dialog [data-testid=Preferences]",
+            "check": "any"
+        }
+    ],
+    "optIn": [
+        {
+            "waitForThenClick": "[role=dialog] [data-testid=accept-all], .CookieNotice-Dialog [data-testid=AcceptAll]"
+        }
+    ],
+    "optOut": [
+        {
+            "if": { "exists": "[role=dialog] [data-testid=view-preferences]" },
+            "then": [
+                { "click": "[role=dialog] [data-testid=view-preferences]" },
+                { "waitForThenClick": "[role=dialog] [data-testid=save-preferences]" }
+            ],
+            "else": [
+                { "click": ".CookieNotice-Dialog [data-testid=Preferences]" },
+                { "waitForThenClick": ".CookieNotice-Dialog [data-testid=UpdateAndClose]" }
+            ]
+        }
+    ],
+    "test": [
+        {
+            "any": [
+                { "cookieContains": "%22analytics%22%3Afalse%2C%22marketing%22%3Afalse" },
+                { "cookieContains": "%22analytics%22:false%2C%22marketing%22:false" }
+            ]
+        }
+    ]
+}
