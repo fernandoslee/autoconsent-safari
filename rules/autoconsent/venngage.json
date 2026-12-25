@@ -1,0 +1,77 @@
+{
+    "name": "venngage.com",
+    "runContext": {
+        "urlPattern": "^https?://(\\w+\\.)?venngage\\.com/"
+    },
+    "prehideSelectors": [".gdpr_container", ".gdpr_modal_container", "[class*='GDPR_main__']"],
+    "detectCmp": [
+        {
+            "any": [
+                {
+                    "visible": ".gdpr .gdpr_container"
+                },
+                {
+                    "exists": "[class*='GDPR_main__'] button[class*='GDPR_secondary__']"
+                }
+            ]
+        }
+    ],
+    "detectPopup": [
+        {
+            "any": [
+                {
+                    "visible": ".gdpr .gdpr_container"
+                },
+                {
+                    "visible": "[class*='GDPR_main__']"
+                }
+            ]
+        }
+    ],
+    "optIn": [
+        {
+            "if": {
+                "exists": ".gdpr .gdpr_container"
+            },
+            "then": [
+                {
+                    "waitForThenClick": ".gdpr .gdpr_accept_cookies_button"
+                }
+            ],
+            "else": [
+                {
+                    "waitForThenClick": "[class*='GDPR_main__'] button[class*='GDPR_primary__']"
+                }
+            ]
+        }
+    ],
+    "optOut": [
+        {
+            "if": {
+                "exists": ".gdpr .gdpr_container"
+            },
+            "then": [
+                {
+                    "waitForThenClick": ".gdpr .gdpr_manage_cookies_button"
+                },
+                {
+                    "waitForThenClick": ".gdpr_modal .gdpr_modal_button_reject"
+                }
+            ],
+            "else": [
+                {
+                    "waitForThenClick": "[class*='GDPR_main__'] button[class*='GDPR_secondary__']"
+                },
+                {
+                    "comment": "Reject All, after Accept All",
+                    "waitForThenClick": "[class*='GDPR_modal__'] [class*='GDPR_buttonGroup__'] > button:last-child"
+                }
+            ]
+        }
+    ],
+    "test": [
+        {
+            "cookieContains": "vg_consent={\"functionality\":false,\"performance\":false,\"targeting\":false}"
+        }
+    ]
+}
