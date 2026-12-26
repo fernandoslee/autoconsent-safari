@@ -104,11 +104,33 @@ jobs:
                   ASANA_ACCESS_TOKEN: ${{ secrets.ASANA_ACCESS_TOKEN }}
                   PLATFORM_ANDROID: ${{ inputs.android }}
                   PLATFORM_APPLE: ${{ inputs.apple || inputs.apple_embedded }}
+                  PLATFORM_APPLE_EMBEDDED: ${{ inputs.apple_embedded }}
                   PLATFORM_WINDOWS: ${{ inputs.windows }}
                   PLATFORM_EXTENSION: ${{ inputs.extension || inputs.apple_embedded }}
               run: |
                   JSON_STRING="$(node ./autoconsent/ci/asana-create-platform-release-tasks.js)"
                   echo "ASANA_OUTPUT=$JSON_STRING" >> $GITHUB_OUTPUT
+
+    # ------------------------------------------------------------------------------
+    # Wait until npm serves the release, which can lag behind the publish
+    # ------------------------------------------------------------------------------
+    wait_for_npm:
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        steps:
+            - name: Wait for the version on npm
+              run: |
+                  VERSION="${TAG#v}"
+                  for i in $(seq 1 60); do
+                      if [ "$(npm view "@duckduckgo/autoconsent@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+                          echo "npm serves $VERSION"
+                          exit 0
+                      fi
+                      echo "npm doesn't serve $VERSION yet, waiting"
+                      sleep 10
+                  done
+                  echo "npm still doesn't serve $VERSION after 10 minutes"
+                  exit 1
 
     # ------------------------------------------------------------------------------
     # Create PR with updated autoconsent on Android
@@ -120,6 +142,7 @@ jobs:
         needs:
             - get_release_info
             - create_asana_tasks
+            - wait_for_npm
         outputs:
             pull-request-url: ${{ steps.create-pr.outputs.pull-request-url }}
         env:
@@ -139,7 +162,8 @@ jobs:
                   token: ${{ secrets.DAX_WEB_AUTOFILL_AUTOMATION }}
             - uses: actions/setup-node@v3
               with:
-                  node-version: current
+                  # the Android repo has no .nvmrc, so use our own pinned Node version
+                  node-version-file: autoconsent/.node-version
             - name: Update Android autoconsent reference
               run: |
                   cd android
@@ -184,6 +208,7 @@ jobs:
         needs:
             - get_release_info
             - create_asana_tasks
+            - wait_for_npm
         env:
             RELEASE_URL: ${{ needs.get_release_info.outputs.release-url }}
         steps:
@@ -201,7 +226,8 @@ jobs:
                   token: ${{ secrets.DAX_WEB_AUTOFILL_AUTOMATION }}
             - uses: actions/setup-node@v3
               with:
-                  node-version: current
+                  # use the app's own Node version, to avoid package.lock inconsistencies
+                  node-version-file: apple-monorepo/.nvmrc
             - name: Update autoconsent version
               run: |
                   cd apple-monorepo/
@@ -242,8 +268,9 @@ jobs:
                   branch: update-autoconsent
                   title: Update autoconsent to ${{ env.TAG }}
                   body: '${{ env.PR_BODY_APPLE }}'
-                  # the PR will be marked ready when the extension PR is merged
+                  # the PR will be marked ready and unlabelled when the extension PR is merged
                   draft: ${{ inputs.apple_embedded }}
+                  labels: ${{ inputs.apple_embedded && 'DO NOT MERGE' || '' }}
                   token: ${{ secrets.DAX_WEB_AUTOFILL_AUTOMATION }}
 
     # ------------------------------------------------------------------------------
@@ -258,6 +285,7 @@ jobs:
         needs:
             - get_release_info
             - create_asana_tasks
+            - wait_for_npm
         env:
             RELEASE_URL: ${{ needs.get_release_info.outputs.release-url }}
         steps:
@@ -275,7 +303,8 @@ jobs:
                   token: ${{ secrets.DAX_WEB_AUTOFILL_AUTOMATION }}
             - uses: actions/setup-node@v3
               with:
-                  node-version: current
+                  # use the app's own Node version, to avoid package.lock inconsistencies
+                  node-version-file: windows/.nvmrc
             - name: Update Windows autoconsent reference
               run: |
                   cd windows/WindowsBrowser/Application/Autoconsent/External
@@ -305,6 +334,16 @@ jobs:
                   title: Update autoconsent to ${{ env.TAG }}
                   body: '${{ env.PR_BODY_WINDOWS }}'
                   token: ${{ secrets.DAX_WEB_AUTOFILL_AUTOMATION }}
+            # Windows merges through a merge queue: auto-merge queues the PR once
+            # the CPM DRI approves it and its checks pass.
+            - name: Enable auto-merge
+              if: ${{ steps.create-pr.outputs.pull-request-number != '' }}
+              env:
+                  GH_TOKEN: ${{ secrets.DAX_WEB_AUTOFILL_AUTOMATION }}
+                  PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
+              run: |
+                  gh pr merge "$PR_NUMBER" -R duckduckgo/windows-browser --auto \
+                      || echo "::warning::Could not enable auto-merge on duckduckgo/windows-browser#$PR_NUMBER"
 
     # ------------------------------------------------------------------------------
     # Create PR with updated autoconsent in the DDG Extension
@@ -316,6 +355,7 @@ jobs:
         needs:
             - get_release_info
             - create_asana_tasks
+            - wait_for_npm
         outputs:
             pull-request-url: ${{ steps.create-pr.outputs.pull-request-url }}
         env:
@@ -335,8 +375,8 @@ jobs:
                   token: ${{ secrets.DAX_WEB_AUTOFILL_AUTOMATION }}
             - uses: actions/setup-node@v4
               with:
-                  # this should match the node version in the extension CI, to avoid package.lock inconsistencies
-                  node-version: 22
+                  # use the extension's own Node version, to avoid package.lock inconsistencies
+                  node-version-file: extension/.nvmrc
                   cache: 'npm'
                   cache-dependency-path: extension/package-lock.json
             - name: Update extension autoconsent reference
