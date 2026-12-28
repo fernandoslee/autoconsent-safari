@@ -21,7 +21,6 @@ function createMockCMP(name: string, isCosmetic: boolean = false): AutoCMP {
         detectPopup: async () => false,
         optOut: async () => false,
         optIn: async () => false,
-        openCmp: async () => false,
         test: async () => false,
     };
 }
@@ -40,9 +39,8 @@ function createTestConfig(overrides: Partial<Config> = {}): Config {
         detectRetries: 5,
         isMainWorld: false,
         prehideTimeout: 2000,
-        enableFilterList: false,
         enableHeuristicDetection: false,
-        enableHeuristicAction: false,
+        heuristicMode: 'off',
         visualTest: false,
         logs: {
             lifecycle: false,
