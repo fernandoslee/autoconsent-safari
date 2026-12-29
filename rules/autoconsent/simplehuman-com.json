@@ -1,0 +1,40 @@
+{
+    "name": "simplehuman-com",
+    "vendorUrl": "https://www.simplehuman.com/",
+    "runContext": {
+        "main": true,
+        "frame": false,
+        "urlPattern": "^https?://(www\\.)?simplehuman\\.(com|co\\.uk)/"
+    },
+    "prehideSelectors": [],
+    "detectCmp": [
+        {
+            "exists": "cookie-consent-component dialog.cookie-consent__banner"
+        }
+    ],
+    "detectPopup": [
+        {
+            "visible": "cookie-consent-component dialog.cookie-consent__banner"
+        }
+    ],
+    "optIn": [
+        {
+            "waitForThenClick": "cookie-consent-component dialog.cookie-consent__banner .cookie-consent__accept"
+        }
+    ],
+    "optOut": [
+        {
+            "waitForThenClick": "cookie-consent-component dialog.cookie-consent__banner .cookie-consent__link"
+        },
+        {
+            "waitForThenClick": "cookie-consent-component dialog.cookie-consent__dialog [on\\:click='/acceptNecessary']"
+        }
+    ],
+    "test": [
+        {
+            "waitForVisible": "cookie-consent-component dialog[open]",
+            "check": "none",
+            "timeout": 3000
+        }
+    ]
+}

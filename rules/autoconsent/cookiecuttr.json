@@ -9,17 +9,20 @@
     "prehideSelectors": [".cc-cookies"],
     "detectCmp": [
         {
-            "exists": ".cc-cookies .cc-cookie-accept"
+            "comment": "some CMSes ship the banner hidden by CSS next to another CMP",
+            "visible": ".cc-cookies .cc-cookie-accept",
+            "check": "any"
         }
     ],
     "detectPopup": [
         {
-            "visible": ".cc-cookies .cc-cookie-accept"
+            "visible": ".cc-cookies:not(#cookies_declinedbar) .cc-cookie-accept",
+            "check": "any"
         }
     ],
     "optIn": [
         {
-            "waitForThenClick": ".cc-cookies .cc-cookie-accept"
+            "waitForThenClick": ".cc-cookies:not(#cookies_declinedbar) .cc-cookie-accept"
         }
     ],
     "optOut": [
