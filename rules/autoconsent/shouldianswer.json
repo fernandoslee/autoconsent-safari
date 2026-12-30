@@ -1,0 +1,14 @@
+{
+    "name": "shouldianswer",
+    "vendorUrl": "https://www.shouldianswer.com/",
+    "cosmetic": true,
+    "runContext": {
+        "main": true,
+        "frame": false
+    },
+    "prehideSelectors": ["footer.foot #cookieBanner.nCookieBar"],
+    "detectCmp": [{ "exists": "footer.foot #cookieBanner.nCookieBar" }],
+    "detectPopup": [{ "visible": "footer.foot #cookieBanner.nCookieBar.visible" }],
+    "optIn": [{ "hide": "footer.foot #cookieBanner.nCookieBar" }],
+    "optOut": [{ "hide": "footer.foot #cookieBanner.nCookieBar" }]
+}
