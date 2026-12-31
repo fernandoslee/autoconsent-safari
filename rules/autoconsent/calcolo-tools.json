@@ -1,0 +1,12 @@
+{
+    "name": "calcolo.tools",
+    "runContext": {
+        "urlPattern": "^https?://(www\\.)?calcolo\\.tools/"
+    },
+    "prehideSelectors": ["#cc-banner"],
+    "detectCmp": [{ "visible": "#cc-banner #cc-reject" }],
+    "detectPopup": [{ "visible": "#cc-banner #cc-reject" }],
+    "optIn": [{ "waitForThenClick": "#cc-banner #cc-accept" }],
+    "optOut": [{ "waitForThenClick": "#cc-banner #cc-reject" }],
+    "test": [{ "visible": "#cc-banner", "check": "none" }]
+}
