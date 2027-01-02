@@ -1,5 +1,4 @@
 import { MessageSender, AutoCMP, RuleBundle, Config, ConsentState } from './types';
-import { ConsentOMaticCMP, ConsentOMaticConfig } from './cmps/consentomatic';
 import { AutoConsentCMPRule, SUPPORTED_RULE_STEP_VERSION } from './rules';
 import { BackgroundMessage, InitMessage } from './messages';
 import { evalState, resolveEval } from './eval-handler';
@@ -7,9 +6,8 @@ import { getRandomID } from './random';
 import { dynamicCMPs } from './cmps/all';
 import { AutoConsentCMP, AutoConsentHeuristicCMP } from './cmps/base';
 import { DomActions } from './dom-actions';
-import { isTopFrame, normalizeConfig, scheduleWhenIdle } from './utils';
-import { FiltersEngine } from '@ghostery/adblocker';
-import { checkHeuristicPatterns } from './heuristics';
+import { isTopFrame, normalizeConfig, scheduleWhenIdle, yieldToMain } from './utils';
+import { checkHeuristicPatterns } from './heuristic-classify';
 import { decodeRules } from './encoding';
 
 // Re-export types and functions for external use
@@ -30,14 +28,32 @@ export function filterCMPs(rules: AutoCMP[], config: Config) {
     });
 }
 
+/**
+ * How long a batch of detectCmp checks, started at `start`, blocked the page, in ms.
+ * Calling a check runs its first step right away, but its later steps (such as an `any`'s other branches) run as microtasks
+ * in the same task, so timing the call alone would miss them. The batch blocks the page until the last check that settles
+ * before the next task starts. Checks still waiting on a timer or an eval by then don't count.
+ */
+async function timeBatch(cmpDetections: Promise<void>[], start: number): Promise<number> {
+    let end = performance.now(); // the first step in every CMP detection is already done synchronously by now
+    for (const check of cmpDetections) {
+        check.then(() => {
+            // after every CMP, update the end mark
+            // these will trigger in the same macrotask unless the steps contain evals or timers, see below
+            end = performance.now();
+        });
+    }
+    await yieldToMain(); // this will queue a new macrotask, but microtasks including the checks above will finish before the other scripts kick in
+    // after the await, we're now in the next macrotask: there might still be checks pending evals or waits, but we won't count them towards this batch
+    return end - start;
+}
+
 export default class AutoConsent {
     id = getRandomID();
     rules: AutoCMP[] = [];
     #config?: Config;
     foundCmp?: AutoCMP;
     state: ConsentState = {
-        cosmeticFiltersOn: false,
-        filterListReported: false,
         lifecycle: 'loading',
         prehideOn: false,
         findCmpAttempts: 0,
@@ -51,10 +67,9 @@ export default class AutoConsent {
         endTime: 0,
     };
     domActions: DomActions;
-    filtersEngine?: FiltersEngine;
     sendContentMessage: MessageSender;
-    protected cosmeticStyleSheet?: CSSStyleSheet;
     protected focusedElement?: HTMLElement;
+    fundingChoicesCheck?: Promise<void>; // the background check started after the first successful opt-out
 
     constructor(sendContentMessage: MessageSender, config: Partial<Config> | null = null, declarativeRules: RuleBundle | null = null) {
         evalState.sendContentMessage = sendContentMessage;
@@ -100,10 +115,6 @@ export default class AutoConsent {
             this.parseDeclarativeRules(declarativeRules);
         }
 
-        if (config.enableFilterList) {
-            this.initializeFilterList();
-        }
-
         this.rules = filterCMPs(this.rules, normalizedConfig);
 
         if (this.shouldPrehide) {
@@ -130,10 +141,6 @@ export default class AutoConsent {
             this.start();
         }
         this.updateState({ lifecycle: 'initialized' });
-    }
-
-    initializeFilterList() {
-        // no-op by default
     }
 
     get shouldPrehide() {
@@ -166,11 +173,8 @@ export default class AutoConsent {
     }
 
     parseDeclarativeRules(declarativeRules: RuleBundle) {
-        if (declarativeRules.consentomatic) {
-            for (const [name, rule] of Object.entries(declarativeRules.consentomatic)) {
-                this.addConsentomaticCMP(name, rule);
-            }
-        }
+        const perfEnabled = this.#config?.performanceLoggingEnabled;
+        perfEnabled && performance.mark('parseDeclarativeRulesStart');
 
         if (declarativeRules.autoconsent) {
             declarativeRules.autoconsent.forEach((ruleset) => {
@@ -183,9 +187,11 @@ export default class AutoConsent {
                 const rules = decodeRules(declarativeRules.compact);
                 rules.forEach(this.addDeclarativeCMP.bind(this));
             } catch (e) {
-                this.config.logs.errors && console.error(e);
+                this.#config?.logs.errors && console.error(e);
             }
         }
+        perfEnabled && performance.mark('parseDeclarativeRulesEnd');
+        perfEnabled && performance.measure('parseDeclarativeRules', 'parseDeclarativeRulesStart', 'parseDeclarativeRulesEnd');
     }
 
     addDeclarativeCMP(ruleset: AutoConsentCMPRule) {
@@ -193,10 +199,6 @@ export default class AutoConsent {
         if ((ruleset.minimumRuleStepVersion || 1) <= SUPPORTED_RULE_STEP_VERSION) {
             this.rules.push(new AutoConsentCMP(ruleset, this));
         }
-    }
-
-    addConsentomaticCMP(name: string, config: ConsentOMaticConfig) {
-        this.rules.push(new ConsentOMaticCMP(`com_${name}`, config));
     }
 
     // start the detection process, possibly with a delay
@@ -210,13 +212,17 @@ export default class AutoConsent {
         this.updateState({ lifecycle: 'started' });
         const foundCmps = await this.findCmp(this.config.detectRetries);
         this.updateState({ detectedCmps: foundCmps.map((c) => c.name) });
+        if (this.config.performanceLoggingEnabled) {
+            this.updateState({ performance: this.measurePerformance() });
+        }
         if (foundCmps.length === 0) {
             logsConfig.lifecycle && console.log('no CMP found', location.href);
             if (this.shouldPrehide) {
                 this.undoPrehide();
             }
 
-            return this.filterListFallback();
+            this.updateState({ lifecycle: 'nothingDetected' });
+            return false;
         }
 
         this.updateState({ lifecycle: 'cmpDetected' });
@@ -288,8 +294,10 @@ export default class AutoConsent {
                 }
             }
         });
-        // heuristic CMP is only run in the top frame and only if heuristic action is enabled
-        const heuristicRules = isTop && this.config.enableHeuristicAction ? [new AutoConsentHeuristicCMP(this)] : [];
+        // heuristic CMP is only run in the top frame and only if heuristic action is enabled and retries is odd
+        const heuristicEnabled = isTop && this.config.heuristicMode !== 'off';
+        const heuristicRules =
+            heuristicEnabled && this.state.findCmpAttempts % 2 === 0 ? [new AutoConsentHeuristicCMP(this, this.config.heuristicMode)] : [];
 
         const rulesPriorityStages: [string, AutoCMP[]][] = [
             ['site-specific', siteSpecificRules],
@@ -323,7 +331,16 @@ export default class AutoConsent {
                     `Trying ${stageName} rules`,
                     ruleGroup.map((r) => r.name),
                 );
-            await Promise.all(ruleGroup.map(runDetectCmp));
+            this.config.performanceLoggingEnabled && performance.mark(`findCmpStage_${stageName}`);
+            if (stageName === 'generic') {
+                await this.runGenericStage(stageName, ruleGroup, runDetectCmp);
+            } else {
+                // site-specific rules are few, and the heuristic CMP keeps its own time budget
+                await Promise.all(ruleGroup.map(runDetectCmp));
+            }
+            this.config.performanceLoggingEnabled && performance.mark(`findCmpStageEnd_${stageName}`);
+            this.config.performanceLoggingEnabled &&
+                performance.measure(`findCmp_${stageName}`, `findCmpStage_${stageName}`, `findCmpStageEnd_${stageName}`);
 
             // exit early if we already found a CMP
             if (foundCMPs.length > 0) {
@@ -337,8 +354,14 @@ export default class AutoConsent {
             // if we didn't find a CMP, try again
             // We wait 500ms, and also for some kind of dom mutation to happen before
             // rerunning the findCmp check
+            const waitFor: Promise<boolean>[] = [this.domActions.wait(500)];
+            // a skipped heuristic has not seen the current DOM yet, so the next attempt must not wait for another mutation
+            const heuristicSkipped = heuristicEnabled && heuristicRules.length === 0;
+            if (this.state.findCmpAttempts > 1 && !heuristicSkipped) {
+                waitFor.push(mutationObserver);
+            }
             try {
-                await Promise.all([this.domActions.wait(500), mutationObserver]);
+                await Promise.all(waitFor);
             } catch (e) {
                 // timeout waiting for mutation - break out of detection
                 return [];
@@ -350,9 +373,37 @@ export default class AutoConsent {
         return foundCMPs;
     }
 
+    /**
+     * Run the generic stage's detectCmp checks in batches of config.detectionBatchSize rules, yielding to the event loop
+     * between batches, so a large ruleset doesn't block the page in one long task. Checks in a batch start together and are
+     * not awaited, so a check that waits on a timer or an eval doesn't hold up later batches. In a hidden document, where
+     * timers are throttled, there is no pause. With detectionBatchSize 0, every check starts at once, in one task.
+     */
+    async runGenericStage(stageName: string, ruleGroup: AutoCMP[], runDetectCmp: (cmp: AutoCMP) => Promise<void>) {
+        const batchSize = this.config.detectionBatchSize > 0 ? this.config.detectionBatchSize : ruleGroup.length;
+        const stageStart = performance.now();
+        const checks: Promise<void>[] = [];
+        const batchTimes: Promise<number>[] = [];
+        for (let i = 0; i < ruleGroup.length; i += batchSize) {
+            if (i > 0 && document.visibilityState !== 'hidden') {
+                await yieldToMain();
+            }
+            const batchStart = performance.now();
+            const batch = ruleGroup.slice(i, i + batchSize).map(runDetectCmp);
+            checks.push(...batch);
+            this.config.performanceLoggingEnabled && batchTimes.push(timeBatch(batch, batchStart));
+        }
+        await Promise.all(checks);
+        if (this.config.performanceLoggingEnabled) {
+            const longestBatch = Math.max(0, ...(await Promise.all(batchTimes)));
+            performance.measure(`findCmpBlocking_${stageName}`, { start: stageStart, duration: longestBatch });
+        }
+    }
+
     detectHeuristics() {
         if (this.config.enableHeuristicDetection) {
-            const { patterns, snippets } = checkHeuristicPatterns(document.documentElement?.innerText || '');
+            this.config.performanceLoggingEnabled && performance.mark('detectHeuristicsStart');
+            const { patterns, snippets } = checkHeuristicPatterns(document.documentElement?.innerText || '', 'page');
             if (
                 patterns.length > 0 &&
                 (patterns.length !== this.state.heuristicPatterns.length || this.state.heuristicPatterns.some((p, i) => p !== patterns[i]))
@@ -360,6 +411,9 @@ export default class AutoConsent {
                 this.config.logs.lifecycle && console.log('Heuristic patterns found', patterns, snippets);
                 this.updateState({ heuristicPatterns: patterns, heuristicSnippets: snippets }); // we don't care about previously found patterns
             }
+            this.config.performanceLoggingEnabled && performance.mark('detectHeuristicsEnd');
+            this.config.performanceLoggingEnabled &&
+                performance.measure('detectHeuristics', 'detectHeuristicsStart', 'detectHeuristicsEnd');
         }
     }
 
@@ -415,11 +469,6 @@ export default class AutoConsent {
             // prehide might have timeouted by this time, apply it again
             this.prehideElements();
         }
-        if (this.state.cosmeticFiltersOn) {
-            // cancel cosmetic filters if we have a rule for this popup
-            this.undoCosmetics();
-        }
-
         this.foundCmp = cmp;
 
         if (this.config.autoAction === 'optOut') {
@@ -478,8 +527,56 @@ export default class AutoConsent {
             this.updateState({ lifecycle: optOutResult ? 'optOutSucceeded' : 'optOutFailed' });
         }
 
+        if (
+            optOutResult &&
+            this.config.detectMultipleCmps &&
+            this.foundCmp &&
+            this.foundCmp.name !== 'funding-choices' &&
+            isTopFrame() &&
+            !this.fundingChoicesCheck
+        ) {
+            // not awaited, so it delays neither the result nor the focus restore
+            this.fundingChoicesCheck = this.optOutFundingChoices(this.foundCmp);
+        }
+
         this.restoreFocus();
         return optOutResult;
+    }
+
+    /**
+     * Opt out of a Funding Choices dialog left on screen after another CMP's opt-out.
+     * It sends no messages, and its result does not change the first CMP's result.
+     */
+    async optOutFundingChoices(handledCmp: AutoCMP): Promise<void> {
+        // Google Funding Choices can show its dialog on top of another CMP's popup, so it is checked after that CMP's opt-out
+        const ruleName = 'funding-choices';
+        // the dialog can arrive a few seconds after the first opt-out, so poll for 5 s
+        const waitAttempts = 11;
+        const waitInterval = 500;
+
+        const logsConfig = this.config.logs;
+        const fundingChoices = this.rules.find((cmp) => cmp.name === ruleName);
+        if (!fundingChoices) {
+            return;
+        }
+        try {
+            let isOpen = false;
+            for (let attempt = 0; attempt < waitAttempts && !isOpen; attempt++) {
+                if (attempt > 0) {
+                    await this.domActions.wait(waitInterval);
+                }
+                isOpen = (await fundingChoices.detectCmp()) && (await fundingChoices.detectPopup());
+            }
+            if (!isOpen) {
+                logsConfig.lifecycle && console.log(`no ${ruleName} popup after ${handledCmp.name} opt-out`);
+                return;
+            }
+            logsConfig.lifecycle && console.log(`CMP ${ruleName}: opt out after ${handledCmp.name} on ${window.location.href}`);
+            const result = await fundingChoices.optOut();
+            logsConfig.lifecycle && console.log(`${ruleName}: opt out result ${result}`);
+        } catch (e) {
+            logsConfig.errors && console.warn(`error opting out of ${ruleName}`, e);
+        }
     }
 
     async doOptIn(): Promise<boolean> {
@@ -553,16 +650,30 @@ export default class AutoConsent {
         return selfTestResult;
     }
 
-    // TODO: use MutationObserver like in findCmp()
     async waitForPopup(cmp: AutoCMP, retries = 10, interval = 500): Promise<boolean> {
         const logsConfig = this.config.logs;
         logsConfig.lifecycle && console.log('checking if popup is open...', cmp.name);
+
+        let mutationObserver: Promise<boolean> | null = null;
+        if (this.config.enablePopupMutationObserver) {
+            mutationObserver = this.domActions.waitForMutation('html', 10000);
+            mutationObserver.catch(() => {});
+        }
+
         const isOpen = await cmp.detectPopup().catch((e) => {
             logsConfig.errors && console.warn(`error detecting popup for ${cmp.name}`, e);
             return false;
-        }); // ignore possible errors in one-time popup detection
+        });
         if (!isOpen && retries > 0) {
-            await this.domActions.wait(interval);
+            if (mutationObserver) {
+                try {
+                    await Promise.all([this.domActions.wait(interval), mutationObserver]);
+                } catch (e) {
+                    logsConfig.lifecycle && console.log(cmp.name, 'popup detection timed out waiting for DOM mutation');
+                }
+            } else {
+                await this.domActions.wait(interval);
+            }
             return this.waitForPopup(cmp, retries - 1, interval);
         }
         logsConfig.lifecycle && console.log(cmp.name, `popup is ${isOpen ? 'open' : 'not open'}`);
@@ -594,30 +705,6 @@ export default class AutoConsent {
     undoPrehide(): void {
         this.updateState({ prehideOn: false });
         this.domActions.undoPrehide();
-    }
-
-    undoCosmetics() {
-        // no-op by default
-    }
-
-    reportFilterlist() {
-        this.sendContentMessage({
-            type: 'cmpDetected',
-            url: location.href,
-            cmp: 'filterList',
-        });
-        this.sendContentMessage({
-            type: 'popupFound',
-            cmp: 'filterList',
-            url: location.href,
-        });
-        this.updateState({ filterListReported: true });
-    }
-
-    filterListFallback() {
-        // no-op by default
-        this.updateState({ lifecycle: 'nothingDetected' });
-        return false;
     }
 
     updateState(change: Partial<ConsentState>) {
@@ -652,6 +739,22 @@ export default class AutoConsent {
             case 'evalResp':
                 resolveEval(message.id, message.result);
                 break;
+            case 'measurePerformance':
+                this.updateState({ performance: this.measurePerformance() });
+                break;
         }
+    }
+
+    measurePerformance() {
+        const getRoundedPerformanceEntries = (name: string) => performance.getEntriesByName(name).map((m) => Number(m.duration.toFixed(3)));
+        return {
+            detectHeuristics: getRoundedPerformanceEntries('detectHeuristics'),
+            heuristicDetector: getRoundedPerformanceEntries('heuristicDetector'),
+            findCmpSiteSpecific: getRoundedPerformanceEntries('findCmp_site-specific'),
+            findCmpGeneric: getRoundedPerformanceEntries('findCmp_generic'),
+            findCmpHeuristic: getRoundedPerformanceEntries('findCmp_heuristic'),
+            findCmpBlockingGeneric: getRoundedPerformanceEntries('findCmpBlocking_generic'),
+            parseDeclarativeRules: getRoundedPerformanceEntries('parseDeclarativeRules'),
+        };
     }
 }
